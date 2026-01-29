@@ -160,6 +160,11 @@ const RECIPES = [
   },
 ]
 
+// All known ingredients from recipes (for spelling autocomplete)
+const ALL_INGREDIENTS = [
+  ...new Set(RECIPES.flatMap((r) => [...r.required, ...r.optional].map(normalizeIngredient))),
+].sort()
+
 function scoreRecipe(recipe, ingredientSet) {
   const matchedRequired = recipe.required.filter((r) => ingredientSet.has(normalizeIngredient(r))).length
   const matchedOptional = recipe.optional.filter((o) => ingredientSet.has(normalizeIngredient(o))).length
@@ -197,9 +202,13 @@ function rankRecipes(recipes, ingredientSet, filters) {
   return withScores
 }
 
+const MAX_SPELL_SUGGESTIONS = 8
+
 function App() {
-  const [ingredients, setIngredients] = useState(loadIngredients)
+  const [ingredients, setIngredients] = useState(loadIngredients())
   const [inputValue, setInputValue] = useState('')
+  const [spellHighlightIndex, setSpellHighlightIndex] = useState(-1)
+  const [showSpellDropdown, setShowSpellDropdown] = useState(true)
   const [suggestions, setSuggestions] = useState([])
   const [surpriseRecipe, setSurpriseRecipe] = useState(null)
   const [filterVegetarian, setFilterVegetarian] = useState(false)
@@ -211,6 +220,54 @@ function App() {
   }, [ingredients])
 
   const ingredientSet = new Set(ingredients.map(normalizeIngredient))
+
+  const prefix = normalizeIngredient(inputValue)
+  const spellSuggestions =
+    prefix.length > 0
+      ? ALL_INGREDIENTS.filter(
+          (ing) => ing.startsWith(prefix) && !ingredientSet.has(ing)
+        ).slice(0, MAX_SPELL_SUGGESTIONS)
+      : []
+
+  const handleInputChange = (e) => {
+    setInputValue(e.target.value)
+    setSpellHighlightIndex(-1)
+    setShowSpellDropdown(true)
+  }
+
+  const applySpellSuggestion = (ing) => {
+    setInputValue(ing)
+    setSpellHighlightIndex(-1)
+    setShowSpellDropdown(false)
+  }
+
+  const handleInputKeyDown = (e) => {
+    if (e.key === 'Enter') {
+      if (spellSuggestions.length > 0 && spellHighlightIndex >= 0 && spellHighlightIndex < spellSuggestions.length) {
+        e.preventDefault()
+        applySpellSuggestion(spellSuggestions[spellHighlightIndex])
+        return
+      }
+      addIngredient()
+      return
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setSpellHighlightIndex((i) =>
+        spellSuggestions.length ? Math.min(i + 1, spellSuggestions.length - 1) : -1
+      )
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setSpellHighlightIndex((i) => Math.max(-1, i - 1))
+      return
+    }
+    if (e.key === 'Escape') {
+      setShowSpellDropdown(false)
+      setSpellHighlightIndex(-1)
+    }
+  }
 
   const addIngredient = () => {
     const normalized = normalizeIngredient(inputValue)
@@ -263,18 +320,45 @@ function App() {
 
   return (
     <div className="app">
-      <h1>What Can I Cook?</h1>
+      <header className="app-header">
+        <h1>What Can I Cook?</h1>
+      </header>
 
+      <div className="app-main">
+      <div className="control-panel">
       <div className="ingredient-section">
         <div className="input-row">
-          <input
-            type="text"
-            value={inputValue}
-            onChange={(e) => setInputValue(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && addIngredient()}
-            placeholder="Enter an ingredient"
-            className="ingredient-input"
-          />
+          <div className="input-with-spell">
+            <input
+              type="text"
+              value={inputValue}
+              onChange={handleInputChange}
+              onKeyDown={handleInputKeyDown}
+              onFocus={() => setShowSpellDropdown(true)}
+              onBlur={() => setTimeout(() => setShowSpellDropdown(false), 150)}
+              placeholder="Enter an ingredient"
+              className="ingredient-input"
+              autoComplete="off"
+            />
+            {showSpellDropdown && spellSuggestions.length > 0 && (
+              <ul className="spell-suggestions" role="listbox">
+                {spellSuggestions.map((ing, i) => (
+                  <li
+                    key={ing}
+                    role="option"
+                    aria-selected={i === spellHighlightIndex}
+                    className={i === spellHighlightIndex ? 'spell-item highlighted' : 'spell-item'}
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      applySpellSuggestion(ing)
+                    }}
+                  >
+                    {ing}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
           <button type="button" onClick={addIngredient} className="btn btn-add">
             Add
           </button>
@@ -323,10 +407,12 @@ function App() {
           Surprise me
         </button>
       </div>
+      </div>
 
       {(suggestions.length > 0 || surpriseRecipe) && (
         <div className="results">
           <h2>Suggestions</h2>
+          <div className="recipe-grid">
           {suggestions.map(({ recipe, matchedRequired, matchedOptional, missingRequired }) => (
             <div key={recipe.name} className="recipe-card">
               <h3>{recipe.name}</h3>
@@ -343,6 +429,7 @@ function App() {
               </button>
             </div>
           ))}
+          </div>
         </div>
       )}
 
@@ -364,6 +451,7 @@ function App() {
             </button>
           </>
         )}
+      </div>
       </div>
     </div>
   )
