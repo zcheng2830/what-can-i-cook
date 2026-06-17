@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 
 const STORAGE_INGREDIENTS = 'ingredients_v1'
 const STORAGE_HISTORY = 'history_v1'
@@ -14,8 +14,16 @@ function loadIngredients() {
   }
 }
 
+function saveToStorage(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value))
+  } catch {
+    // Storage can be unavailable in private browsing or when quota is exceeded.
+  }
+}
+
 function saveIngredients(list) {
-  localStorage.setItem(STORAGE_INGREDIENTS, JSON.stringify(list))
+  saveToStorage(STORAGE_INGREDIENTS, list)
 }
 
 function loadHistory() {
@@ -30,7 +38,7 @@ function loadHistory() {
 }
 
 function saveHistory(list) {
-  localStorage.setItem(STORAGE_HISTORY, JSON.stringify(list))
+  saveToStorage(STORAGE_HISTORY, list)
 }
 
 function normalizeIngredient(s) {
@@ -178,15 +186,14 @@ function scoreRecipe(recipe, ingredientSet) {
   }
 }
 
-function rankRecipes(recipes, ingredientSet, filters) {
-  let list = recipes
+function recipeMatchesFilters(recipe, filters) {
+  if (filters.vegetarian && !recipe.tags.includes('vegetarian')) return false
+  if (filters.quick && recipe.minutes > 20) return false
+  return true
+}
 
-  if (filters.vegetarian) {
-    list = list.filter((r) => r.tags.includes('vegetarian'))
-  }
-  if (filters.quick) {
-    list = list.filter((r) => r.minutes <= 20)
-  }
+function rankRecipes(recipes, ingredientSet, filters) {
+  const list = recipes.filter((r) => recipeMatchesFilters(r, filters))
 
   const withScores = list.map((r) => ({
     recipe: r,
@@ -203,14 +210,30 @@ function rankRecipes(recipes, ingredientSet, filters) {
 }
 
 const MAX_SPELL_SUGGESTIONS = 8
+const INGREDIENT_INPUT_ID = 'ingredient-combobox'
+const SPELL_LISTBOX_ID = 'ingredient-suggestions'
+
+function getSurprisePool(rankedRecipes) {
+  const eligible = rankedRecipes.filter((r) => r.missingRequired <= 2)
+  return eligible.length ? eligible : rankedRecipes
+}
+
+function pickSurpriseRecipe(rankedRecipes) {
+  const pool = getSurprisePool(rankedRecipes)
+  return pool[Math.floor(Math.random() * pool.length)] ?? null
+}
+
+function createHistoryEntry(recipeName) {
+  return { name: recipeName, timestamp: Date.now() }
+}
 
 function App() {
   const [ingredients, setIngredients] = useState(loadIngredients())
   const [inputValue, setInputValue] = useState('')
   const [spellHighlightIndex, setSpellHighlightIndex] = useState(-1)
   const [showSpellDropdown, setShowSpellDropdown] = useState(true)
-  const [suggestions, setSuggestions] = useState([])
-  const [surpriseRecipe, setSurpriseRecipe] = useState(null)
+  const [resultMode, setResultMode] = useState(null)
+  const [surpriseRecipeName, setSurpriseRecipeName] = useState(null)
   const [filterVegetarian, setFilterVegetarian] = useState(false)
   const [filterQuick, setFilterQuick] = useState(false)
   const [history, setHistory] = useState(loadHistory())
@@ -219,7 +242,21 @@ function App() {
     saveIngredients(ingredients)
   }, [ingredients])
 
-  const ingredientSet = new Set(ingredients.map(normalizeIngredient))
+  const ingredientSet = useMemo(
+    () => new Set(ingredients.map(normalizeIngredient)),
+    [ingredients]
+  )
+  const filters = useMemo(
+    () => ({
+      vegetarian: filterVegetarian,
+      quick: filterQuick,
+    }),
+    [filterVegetarian, filterQuick]
+  )
+  const rankedRecipes = useMemo(
+    () => rankRecipes(RECIPES, ingredientSet, filters),
+    [ingredientSet, filters]
+  )
 
   const prefix = normalizeIngredient(inputValue)
   const spellSuggestions =
@@ -228,6 +265,21 @@ function App() {
           (ing) => ing.startsWith(prefix) && !ingredientSet.has(ing)
         ).slice(0, MAX_SPELL_SUGGESTIONS)
       : []
+  const spellDropdownOpen = showSpellDropdown && spellSuggestions.length > 0
+  const activeSpellOptionId =
+    spellHighlightIndex >= 0 && spellHighlightIndex < spellSuggestions.length
+      ? `${SPELL_LISTBOX_ID}-${spellHighlightIndex}`
+      : undefined
+  const surpriseSuggestion =
+    resultMode === 'surprise' && surpriseRecipeName
+      ? rankedRecipes.find(({ recipe }) => recipe.name === surpriseRecipeName) ?? null
+      : null
+  const suggestions =
+    resultMode === 'suggestions'
+      ? rankedRecipes.slice(0, 3)
+      : surpriseSuggestion
+        ? [surpriseSuggestion]
+        : []
 
   const handleInputChange = (e) => {
     setInputValue(e.target.value)
@@ -283,30 +335,41 @@ function App() {
 
   const clearAllIngredients = () => setIngredients([])
 
+  const clearSurpriseIfFilteredOut = (nextFilters) => {
+    if (resultMode !== 'surprise' || !surpriseRecipeName) return
+    const selectedRecipe = RECIPES.find((recipe) => recipe.name === surpriseRecipeName)
+    if (!selectedRecipe || !recipeMatchesFilters(selectedRecipe, nextFilters)) {
+      setResultMode(null)
+      setSurpriseRecipeName(null)
+    }
+  }
+
+  const handleVegetarianFilterChange = (e) => {
+    const nextFilters = { vegetarian: e.target.checked, quick: filterQuick }
+    clearSurpriseIfFilteredOut(nextFilters)
+    setFilterVegetarian(nextFilters.vegetarian)
+  }
+
+  const handleQuickFilterChange = (e) => {
+    const nextFilters = { vegetarian: filterVegetarian, quick: e.target.checked }
+    clearSurpriseIfFilteredOut(nextFilters)
+    setFilterQuick(nextFilters.quick)
+  }
+
   const suggestDishes = () => {
-    const ranked = rankRecipes(RECIPES, ingredientSet, {
-      vegetarian: filterVegetarian,
-      quick: filterQuick,
-    })
-    setSuggestions(ranked.slice(0, 3))
-    setSurpriseRecipe(null)
+    setResultMode('suggestions')
+    setSurpriseRecipeName(null)
   }
 
   const surpriseMe = () => {
-    const ranked = rankRecipes(RECIPES, ingredientSet, {
-      vegetarian: filterVegetarian,
-      quick: filterQuick,
-    })
-    const eligible = ranked.filter((r) => r.missingRequired <= 2)
-    const pool = eligible.length ? eligible : ranked
-    const pick = pool[Math.floor(Math.random() * pool.length)]
-    setSuggestions([pick])
-    setSurpriseRecipe(pick.recipe.name)
+    const pick = pickSurpriseRecipe(rankedRecipes)
+    setResultMode('surprise')
+    setSurpriseRecipeName(pick ? pick.recipe.name : null)
   }
 
   const pickThis = (recipeName) => {
-    const entry = { name: recipeName, timestamp: Date.now() }
-    const next = [entry, ...loadHistory()].slice(0, 50)
+    const entry = createHistoryEntry(recipeName)
+    const next = [entry, ...history].slice(0, 50)
     saveHistory(next)
     setHistory(next)
   }
@@ -330,6 +393,7 @@ function App() {
         <div className="input-row">
           <div className="input-with-spell">
             <input
+              id={INGREDIENT_INPUT_ID}
               type="text"
               value={inputValue}
               onChange={handleInputChange}
@@ -339,12 +403,19 @@ function App() {
               placeholder="Enter an ingredient"
               className="ingredient-input"
               autoComplete="off"
+              role="combobox"
+              aria-label="Ingredient"
+              aria-autocomplete="list"
+              aria-expanded={spellDropdownOpen}
+              aria-controls={spellDropdownOpen ? SPELL_LISTBOX_ID : undefined}
+              aria-activedescendant={activeSpellOptionId}
             />
-            {showSpellDropdown && spellSuggestions.length > 0 && (
-              <ul className="spell-suggestions" role="listbox">
+            {spellDropdownOpen && (
+              <ul id={SPELL_LISTBOX_ID} className="spell-suggestions" role="listbox" aria-label="Ingredient suggestions">
                 {spellSuggestions.map((ing, i) => (
                   <li
                     key={ing}
+                    id={`${SPELL_LISTBOX_ID}-${i}`}
                     role="option"
                     aria-selected={i === spellHighlightIndex}
                     className={i === spellHighlightIndex ? 'spell-item highlighted' : 'spell-item'}
@@ -367,7 +438,7 @@ function App() {
           {ingredients.map((item) => (
             <span key={item} className="chip">
               {item}
-              <button type="button" onClick={() => removeIngredient(item)} className="chip-remove" aria-label="Remove">
+              <button type="button" onClick={() => removeIngredient(item)} className="chip-remove" aria-label={`Remove ${item}`}>
                 ×
               </button>
             </span>
@@ -385,7 +456,7 @@ function App() {
           <input
             type="checkbox"
             checked={filterVegetarian}
-            onChange={(e) => setFilterVegetarian(e.target.checked)}
+            onChange={handleVegetarianFilterChange}
           />
           Vegetarian
         </label>
@@ -393,7 +464,7 @@ function App() {
           <input
             type="checkbox"
             checked={filterQuick}
-            onChange={(e) => setFilterQuick(e.target.checked)}
+            onChange={handleQuickFilterChange}
           />
           Quick (≤20 min)
         </label>
@@ -409,7 +480,7 @@ function App() {
       </div>
       </div>
 
-      {(suggestions.length > 0 || surpriseRecipe) && (
+      {suggestions.length > 0 && (
         <div className="results">
           <h2>Suggestions</h2>
           <div className="recipe-grid">
